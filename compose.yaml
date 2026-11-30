@@ -1,6 +1,6 @@
 name: docker-delivery
 
-# TD04: the TD03 runtime as one Compose model.
+# TD04: the TD03 runtime as one Compose model. TD05: hardened (x-hardening).
 #
 #   browser -> 127.0.0.1:8080 -> proxy --edge--> delivery-api --data--> postgres
 #
@@ -13,13 +13,31 @@ name: docker-delivery
 #   Their names can be overridden only for a disposable test replay.
 
 x-course-labels: &course-labels
-  course.lab: TD04
+  course.lab: TD05
   course.environment: course-lab
+
+# TD05 least privilege, shared by all three services: no Linux capabilities,
+# no privilege gain through setuid binaries, immutable root file system.
+x-hardening: &hardening
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  read_only: true
 
 services:
   postgres:
     image: postgres:16-alpine@sha256:1a66d744c1b459e13b05a8fca341da84cb63383e99ce262210efee5a319d4551
     labels: *course-labels
+    <<: *hardening
+    # Run directly as the image's postgres user (70): the entrypoint then needs
+    # no root step (chown/su-exec), so no capability has to be added back.
+    # Documented exception: the data directory (named volume) stays writable;
+    # the socket directory and /tmp are small tmpfs owned by 70.
+    user: "70:70"
+    tmpfs:
+      - /var/run/postgresql:uid=70,gid=70,mode=0775,size=1m
+      - /tmp:uid=70,gid=70,mode=1777,size=16m
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-delivery}
       POSTGRES_USER: ${POSTGRES_USER:-delivery}
@@ -57,6 +75,12 @@ services:
     image: "${DELIVERY_API_IMAGE:?Set DELIVERY_API_IMAGE=ghcr.io/...@sha256:... (set -a; . ./release.env; set +a)}"
     pull_policy: missing
     labels: *course-labels
+    <<: *hardening
+    user: "10001:10001"
+    # Gunicorn's worker heartbeat files (worker_tmp_dir=/tmp) need a writable
+    # /tmp; nothing else in the API writes to disk.
+    tmpfs:
+      - /tmp:mode=1777,size=16m
     environment:
       APP_ENVIRONMENT: ${APP_ENVIRONMENT:-course-lab}
       DATABASE_HOST: postgres
@@ -102,6 +126,14 @@ services:
   proxy:
     image: nginxinc/nginx-unprivileged:1.29-alpine@sha256:8059701048a6cc7d64e8ab2812a44be70161bfa9ecfc01d69e95b8ff2a648705
     labels: *course-labels
+    <<: *hardening
+    # nginx-unprivileged runs as UID 101 and listens on 8080 (>1024), so it
+    # needs no NET_BIND_SERVICE. pid + temp paths are under /tmp (nginx.conf).
+    user: "101:101"
+    environment:
+      NGINX_ENTRYPOINT_QUIET_LOGS: "1"
+    tmpfs:
+      - /tmp:mode=1777,size=16m
     ports:
       # Literal 127.0.0.1: the bind address cannot be widened from an env var.
       - "127.0.0.1:${COURSE_HTTP_PORT:-8080}:8080"
