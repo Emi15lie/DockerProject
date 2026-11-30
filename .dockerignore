@@ -1,0 +1,47 @@
+# Minimal non-negotiable exclusions supplied for safety.
+.git
+.env
+.env.*
+secrets
+.docker-auth
+.gh-auth
+
+# STUDENT-TASK(TD02): complete the context policy.
+# Exclure tout par défaut (approche Zero-Trust / Liste blanche)
+*
+
+# Inclusion stricte des seuls fichiers nécessaires à l'image runtime
+!app/
+!wsgi.py
+!requirements.txt
+!Dockerfile
+
+# Métadonnées GitHub, CI/CD et preuves
+.github/
+.gitattributes
+evidence/
+submission/
+*.md
+
+# Environnements virtuels, dépendances locales et outils dev
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# Caches Python, compilations et logs
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+
+# Fichiers temporaires, éditeurs et sauvegardes OS/IDE
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
