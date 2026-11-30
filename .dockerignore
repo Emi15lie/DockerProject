@@ -6,13 +6,13 @@ secrets
 .docker-auth
 .gh-auth
 
-# STUDENT-TASK(TD02): complete the context policy.
-# Exclure tout par défaut (approche Zero-Trust / Liste blanche)
+# Politique de contexte TD02 : exclure tout par défaut (liste blanche).
 *
 
 # Inclusion stricte des seuls fichiers nécessaires à l'image runtime
 !app/
 !wsgi.py
+!gunicorn.conf.py
 !requirements.txt
 !Dockerfile
 
