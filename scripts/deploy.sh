@@ -45,7 +45,14 @@ verify_release() {
   note "verified: $image runs, /version git_sha=$revision, smoke PASS, publication contract PASS"
 }
 
-ensure_local() {  # pull, never build; a digest pull is idempotent
+# Obtain IMAGE by pulling, never by building. A digest names content, so an
+# image already present locally under that digest IS that content: skip the
+# registry (recovery to P must not depend on a live private-package login).
+ensure_local() {
+  if docker image inspect "$1" >/dev/null 2>&1; then
+    note "already present locally (content-addressed): $1"
+    return 0
+  fi
   note "pulling $1"
   docker pull --platform "$COURSE_IMAGE_PLATFORM" "$1" >/dev/null || return 1
 }

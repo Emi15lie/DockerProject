@@ -33,8 +33,13 @@ fail() {
   die "rollback failed: $1. $pending left for review; database volume untouched."
 }
 
-note "pulling previous release $previous"
-docker pull --platform "$COURSE_IMAGE_PLATFORM" "$previous" >/dev/null || fail "cannot pull previous release"
+# Digest = content: a local copy under this digest is the release itself.
+if docker image inspect "$previous" >/dev/null 2>&1; then
+  note "previous release present locally (content-addressed): $previous"
+else
+  note "pulling previous release $previous"
+  docker pull --platform "$COURSE_IMAGE_PLATFORM" "$previous" >/dev/null || fail "cannot pull previous release"
+fi
 previous_revision="$(oci_revision "$previous")"
 [[ "$previous_revision" =~ ^[a-f0-9]{40}$ ]] || fail "previous release has no full OCI revision"
 
