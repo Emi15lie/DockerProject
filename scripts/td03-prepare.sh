@@ -6,7 +6,10 @@ set -Eeuo pipefail
 . "$(dirname -- "$0")/td03-common.sh"
 
 # 1. Private user-defined bridge: gives Docker DNS (postgres -> container IP).
-if td03_owned network "$TD03_NETWORK"; then
+#    (Skipped by bootstrap.sh: from TD04 on, Compose owns the networks.)
+if [[ "${TD03_SKIP_NETWORK:-}" == 1 ]]; then
+  note "TD03_SKIP_NETWORK=1: no TD03 network (Compose manages edge/data)"
+elif td03_owned network "$TD03_NETWORK"; then
   note "network $TD03_NETWORK already exists and is ours; reusing"
 else
   docker network create --driver bridge "${TD03_LABELS[@]}" "$TD03_NETWORK" >/dev/null

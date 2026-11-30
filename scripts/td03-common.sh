@@ -14,7 +14,13 @@
 export MSYS_NO_PATHCONV=1
 
 TD03_NETWORK="${TD03_NETWORK:-td03-private}"
-TD03_DB_CONTAINER="${TD03_DB_CONTAINER:-postgres}"
+# From TD04 on, PostgreSQL is the Compose service: backup.sh / restore.sh use
+# its container automatically. Before that, the TD03 container named postgres.
+if [[ -z "${TD03_DB_CONTAINER:-}" ]]; then
+  TD03_DB_CONTAINER="$(cd -- "$APP_ROOT" && DELIVERY_API_IMAGE="${DELIVERY_API_IMAGE:-placeholder.invalid/x@sha256:0}" \
+    docker compose ps --quiet postgres 2>/dev/null || true)"
+  TD03_DB_CONTAINER="${TD03_DB_CONTAINER:-postgres}"
+fi
 TD03_API_CONTAINER="${TD03_API_CONTAINER:-delivery-api}"
 TD03_DATA_VOLUME="${TD03_DATA_VOLUME:-docker-delivery_pgdata}"
 TD03_SECRET_VOLUME="${TD03_SECRET_VOLUME:-docker-delivery_course-secret}"
