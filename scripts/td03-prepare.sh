@@ -38,29 +38,35 @@ else
 fi
 
 # 4. Copy it into the secret volume through stdin (no bind mount, no echo).
-#    Owner postgres (70), group 10001 (API), mode 0440: both can read, nobody
-#    can write, other users get nothing. Directory 0550 with the same owners.
+#    Owner postgres (70), group 20001 (secret readers), mode 0440: PostgreSQL
+#    and processes given --group-add 20001 can read; nobody can write; any
+#    other identity (including the API without that group) gets nothing.
 docker run --rm -i --network none "${TD03_LABELS[@]}" \
   --mount "type=volume,source=$TD03_SECRET_VOLUME,target=/run/secrets" \
   --entrypoint sh "$POSTGRES_IMAGE" -c '
     set -eu
     umask 077
     tr -d "\r\n" > /run/secrets/postgres_password.txt
-    chown '"$TD03_POSTGRES_UID:$TD03_API_GID"' /run/secrets /run/secrets/postgres_password.txt
+    chown '"$TD03_POSTGRES_UID:$TD03_SECRET_GID"' /run/secrets /run/secrets/postgres_password.txt
     chmod 0550 /run/secrets
     chmod 0440 /run/secrets/postgres_password.txt
   ' < "$TD03_SECRET_HOST_FILE"
-note "secret copied into volume $TD03_SECRET_VOLUME (owner 70, group 10001, mode 0440)"
+note "secret copied into volume $TD03_SECRET_VOLUME (owner 70, group $TD03_SECRET_GID, mode 0440)"
 
-# 5. Prove readability as each consumer, through a read-only mount, without
+# 5. Prove readability per identity, through a read-only mount, without
 #    displaying the value: print only the byte count.
-for identity in "$TD03_POSTGRES_UID:$TD03_POSTGRES_UID" "10001:$TD03_API_GID" "65534:65534"; do
-  if docker run --rm --network none --user "$identity" "${TD03_LABELS[@]}" \
+check_read() {  # label, then docker run identity options
+  local label="$1"; shift
+  if docker run --rm --network none "$@" "${TD03_LABELS[@]}" \
       --mount "type=volume,source=$TD03_SECRET_VOLUME,target=/run/secrets,readonly" \
       --entrypoint sh "$POSTGRES_IMAGE" -c "wc -c < $TD03_SECRET_PATH" 2>/dev/null; then
-    note "uid:gid $identity CAN read the secret (byte count above)"
+    note "$label: CAN read the secret (byte count above)"
   else
-    note "uid:gid $identity cannot read the secret"
+    note "$label: cannot read the secret"
   fi
-done
-note "expected: 70 and 10001 can read; 65534 (nobody) cannot"
+}
+check_read "postgres 70:70" --user 70:70
+check_read "api 10001:10001 + group 20001" --user 10001:10001 --group-add "$TD03_SECRET_GID"
+check_read "api 10001:10001 without group 20001" --user 10001:10001
+check_read "nobody 65534:65534" --user 65534:65534
+note "expected: the first two can read; the last two cannot"

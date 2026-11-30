@@ -27,8 +27,12 @@ TD03_POSTGRES_DB="${POSTGRES_DB:-delivery}"
 TD03_POSTGRES_USER="${POSTGRES_USER:-delivery}"
 
 # postgres:16-alpine runs PostgreSQL as UID 70; our API image runs as 10001.
+# The password file is group-owned by a dedicated "secret reader" group 20001
+# (the course's TD5 leak check reads it with --group-add 20001). Only processes
+# explicitly given that supplementary group can read it: the API gets
+# --group-add 20001; the API's own primary group 10001 gets nothing.
 TD03_POSTGRES_UID=70
-TD03_API_GID=10001
+TD03_SECRET_GID=20001
 
 TD03_LABELS=(--label course.lab=TD03 --label "course.environment=$COURSE_ENVIRONMENT_LABEL")
 

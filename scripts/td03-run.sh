@@ -75,6 +75,7 @@ docker run --detach \
   --network "$TD03_NETWORK" --network-alias delivery-api \
   "${TD03_LABELS[@]}" \
   --restart no \
+  --group-add "$TD03_SECRET_GID" \
   --memory 256m --cpus 0.5 --pids-limit 100 \
   --stop-timeout 30 \
   --env "APP_ENVIRONMENT=$COURSE_ENVIRONMENT_LABEL" \

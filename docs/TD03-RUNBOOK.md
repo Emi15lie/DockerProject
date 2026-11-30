@@ -36,8 +36,9 @@ bash scripts/td03-prepare.sh 2>&1 | tee evidence/TD03/01-prepare.txt
 docker network inspect td03-private --format '{{.Name}} driver={{.Driver}} labels={{json .Labels}}' | tee -a evidence/TD03/01-prepare.txt
 docker volume inspect docker-delivery_pgdata docker-delivery_course-secret --format '{{.Name}} labels={{json .Labels}}' | tee -a evidence/TD03/01-prepare.txt
 ```
-Expected in the output: UIDs 70 and 10001 **can** read the secret (only a byte count
-is printed), and 65534 **cannot**. The password never appears.
+Expected in the output: postgres (70) and the API *with* group 20001 **can** read the
+secret (only a byte count is printed); the API *without* group 20001 and nobody (65534)
+**cannot**. The password never appears. The API container gets `--group-add 20001`.
 
 ## 2. Connect PostgreSQL and the API privately
 
