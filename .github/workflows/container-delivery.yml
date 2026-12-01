@@ -1,34 +1,39 @@
-name: Container delivery scaffold
+name: Container delivery
 
+# Release boundary
+#   pull_request            -> validate only (no package write, no secrets)
+#   push to coursework      -> validate -> publish ONE candidate (tag = full Git SHA)
+#                              -> scan/SBOM that exact digest -> "release" artifact
+# Nothing here deploys or opens SSH: a human approves digest D, then the target
+# host pulls D with scripts/deploy.sh (TD06 steps 3-4).
 on:
   pull_request:
   push:
     branches:
       - coursework
-    # Evidence-only candidate/verification commits must not publish a new image.
-    # TD06 reviews this allowlist when defining the release boundary.
+    # Evidence/docs-only commits must not publish a new image.
     paths:
       - .github/workflows/container-delivery.yml
       - .dockerignore
       - Dockerfile
       - app/**
       - compose.yaml
+      - db/**
       - gunicorn.conf.py
       - nginx/**
       - requirements*.txt
       - scripts/**
       - tests/**
+      - versions.env
       - wsgi.py
   workflow_dispatch:
 
-# This safe baseline can test the supplied application. It cannot publish or
-# deploy. TD06 students must complete the delivery contract and prove it.
 permissions:
   contents: read
 
 concurrency:
   group: container-delivery-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   validate:
@@ -43,16 +48,166 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Test the supplied application contract
+      - name: Test the application and the definition policy
         run: |
           set -Eeuo pipefail
           python -m pip install --require-hashes --requirement requirements-dev.txt
-          python -m compileall -q app tests
+          python -m compileall -q app tests scripts
+          # includes tests/test_definitions_policy.py: the gate must REJECT
+          # unsafe models (public DB, wildcard bind, docker.sock, root, ...)
           python -m pytest -q
+      - name: Shell scripts parse and lint (errors)
+        run: |
+          set -Eeuo pipefail
+          for f in scripts/*.sh; do bash -n "$f"; done
+          shellcheck --severity=error scripts/*.sh
+      - name: Dockerfile lint (pinned hadolint)
+        run: |
+          set -Eeuo pipefail
+          . scripts/course-env.sh
+          docker run --rm -i "$HADOLINT_IMAGE" < Dockerfile
+      - name: Compose model and safety policy
+        run: |
+          set -Eeuo pipefail
+          docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example config --format json > "$RUNNER_TEMP/compose.json"
+          python scripts/check_definitions.py --compose "$RUNNER_TEMP/compose.json" --dockerfile Dockerfile
+      - name: Credential scan
+        run: bash scripts/scan_submission.sh .
 
-  # STUDENT-TASK(TD06): extend validation to reject dangerous definitions and
-  # test Dockerfile/Compose behavior. Add separate build-publish, supply-chain
-  # and release-candidate jobs. Grant packages:write only to publishing; use
-  # frozen action SHAs; tag with the full Git SHA; export and scan the exact
-  # digest; create checksum-bound SBOM/release evidence; never SSH or deploy
-  # from this workflow.
+  publish:
+    needs: validate
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/coursework'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write          # the ONLY job allowed to write the package
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve names
+        id: ref
+        run: |
+          set -Eeuo pipefail
+          . scripts/course-env.sh
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}/delivery-api" >> "$GITHUB_OUTPUT"
+          echo "python_image=$PYTHON_IMAGE" >> "$GITHUB_OUTPUT"
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build once and push (tag = full Git SHA)
+        id: build
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.ref.outputs.image }}:${{ github.sha }}
+          build-args: |
+            PYTHON_IMAGE=${{ steps.ref.outputs.python_image }}
+            APP_VERSION=0.6.${{ github.run_number }}
+            GIT_SHA=${{ github.sha }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+
+  supply-chain:
+    # Scans and describes the EXACT pushed digest, then emits the release
+    # candidate record. Read-only package access.
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CANDIDATE: ${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull the exact digest and check its identity
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          case "$CANDIDATE" in ghcr.io/*@sha256:????????????????????????????????????????????????????????????????) ;; *) echo "not a digest: $CANDIDATE"; exit 1;; esac
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+          docker pull --platform linux/amd64 "$CANDIDATE"
+          docker logout ghcr.io
+          revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$CANDIDATE")"
+          test "$revision" = "$GITHUB_SHA" || { echo "OCI revision $revision != $GITHUB_SHA"; exit 1; }
+      - name: SBOM and vulnerability scan of the exported image (no daemon socket)
+        run: |
+          set -Eeuo pipefail
+          . scripts/course-env.sh
+          mkdir -p release scan
+          docker image save --output scan/api.tar "$CANDIDATE"
+          trivy() { docker run --rm --mount "type=bind,source=$PWD/scan,target=/scan,readonly" "$TRIVY_IMAGE" "$@"; }
+          trivy image --input /scan/api.tar --format cyclonedx > release/sbom.cdx.json
+          # Filtered on purpose: fixed HIGH/CRITICAL candidates for the release
+          # decision. TD05 keeps the unfiltered inventory.
+          trivy image --input /scan/api.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+            --format json > release/vulnerabilities.json
+          rm -f scan/api.tar
+      - name: Scan policy
+        id: policy
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PY'
+          import json, os
+          sbom = json.load(open("release/sbom.cdx.json"))
+          assert sbom["bomFormat"] == "CycloneDX" and isinstance(sbom["components"], list)
+          report = json.load(open("release/vulnerabilities.json"))
+          found = [(v["Severity"], v["PkgName"], v["VulnerabilityID"], v.get("FixedVersion", ""))
+                   for r in report.get("Results", []) for v in (r.get("Vulnerabilities") or [])]
+          critical = [f for f in found if f[0] == "CRITICAL"]
+          high = [f for f in found if f[0] == "HIGH"]
+          # Gate: any fixable CRITICAL blocks the release. Fixable HIGH findings
+          # (e.g. OS packages of the instructor-frozen base image) are listed
+          # for the human approver, who records a disposition in APPROVAL.md.
+          decision = "BLOCK" if critical else ("REVIEW" if high else "PASS")
+          lines = [f"policy=block on fixable CRITICAL; review fixable HIGH",
+                   f"fixable_critical={len(critical)}", f"fixable_high={len(high)}",
+                   f"decision={decision}"] + [f"finding={s} {p} {i} fixed={fx}" for s, p, i, fx in found]
+          open("release/scan-policy.txt", "w").write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"decision={decision}\n")
+          PY
+      - name: Release candidate record and checksums
+        run: |
+          set -Eeuo pipefail
+          {
+            echo "image=$CANDIDATE"
+            echo "git_sha=$GITHUB_SHA"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "created_at_utc=$(date -u +%FT%TZ)"
+            echo "scan_decision=${{ steps.policy.outputs.decision }}"
+          } > release/release.env
+          (cd release && sha256sum release.env sbom.cdx.json vulnerabilities.json scan-policy.txt > artifact-checksums.sha256)
+          cat release/release.env
+      - name: Upload release evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Enforce scan gate
+        if: steps.policy.outputs.decision == 'BLOCK'
+        run: |
+          echo "Release blocked: fixable CRITICAL vulnerability in $CANDIDATE (see scan-policy.txt)"
+          exit 1
